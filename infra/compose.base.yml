@@ -1,0 +1,102 @@
+x-quote-common: &quote-common
+  expose:
+    - "8080"
+  depends_on:
+    redis:
+      condition: service_healthy
+  # Exceeds Go SHUTDOWN_TIMEOUT=20s so SIGTERM finishes in-flight requests before SIGKILL.
+  stop_grace_period: 25s
+  networks:
+    - quote-net
+  restart: unless-stopped
+
+services:
+  redis:
+    image: redis:7-alpine
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 2s
+      retries: 5
+    networks:
+      - quote-net
+    restart: unless-stopped
+
+  ticker:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.ticker
+    image: localhost:5000/ticker:${TICKER_TAG:-dev}
+    environment:
+      REDIS_ADDR: redis:6379
+    depends_on:
+      redis:
+        condition: service_healthy
+    networks:
+      - quote-net
+    restart: unless-stopped
+
+  quote-blue:
+    <<: *quote-common
+    image: localhost:5000/quote:${BLUE_TAG:-${IMAGE_TAG:-dev}}
+    environment:
+      PORT: "8080"
+      REDIS_ADDR: redis:6379
+      BROKER_API_KEY: ${BROKER_API_KEY:?BROKER_API_KEY must be set}
+      APP_VERSION: ${BLUE_VERSION:-${APP_VERSION:-v1}}
+      BAD_RELEASE: ${BLUE_BAD_RELEASE:-${BAD_RELEASE:-}}
+      SHUTDOWN_TIMEOUT: 20s
+
+  quote-green:
+    <<: *quote-common
+    image: localhost:5000/quote:${GREEN_TAG:-${IMAGE_TAG:-dev}}
+    environment:
+      PORT: "8080"
+      REDIS_ADDR: redis:6379
+      BROKER_API_KEY: ${BROKER_API_KEY:?BROKER_API_KEY must be set}
+      APP_VERSION: ${GREEN_VERSION:-${APP_VERSION:-v1}}
+      BAD_RELEASE: ${GREEN_BAD_RELEASE:-${BAD_RELEASE:-}}
+      SHUTDOWN_TIMEOUT: 20s
+
+  nginx:
+    image: nginx:1.27-alpine
+    ports:
+      - "8080:80"
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+      # Mount directory rather than single file so host rewrites are visible without stale inodes.
+      - ./nginx:/etc/nginx/upstream:ro
+    networks:
+      - quote-net
+    restart: unless-stopped
+
+  registry:
+    image: registry:2
+    ports:
+      - "5000:5000"
+    volumes:
+      - registry-data:/var/lib/registry
+    networks:
+      - quote-net
+    restart: unless-stopped
+
+  prometheus:
+    image: prom/prometheus:v2.55.1
+    ports:
+      - "9090:9090"
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+    volumes:
+      - ../monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ../monitoring/alerts.yml:/etc/prometheus/alerts.yml:ro
+    networks:
+      - quote-net
+    restart: unless-stopped
+
+networks:
+  quote-net:
+    driver: bridge
+
+volumes:
+  registry-data:

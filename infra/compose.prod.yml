@@ -1,0 +1,8 @@
+services:
+  quote-blue:
+    deploy:
+      replicas: 3
+
+  quote-green:
+    deploy:
+      replicas: 3
