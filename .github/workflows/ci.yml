@@ -1,0 +1,114 @@
+name: CI/CD
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+          cache-dependency-path: app/go.sum
+      - name: Vet and test
+        run: |
+          go vet ./...
+          go test ./...
+
+  build-and-scan:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build images with commit SHA tag
+        run: |
+          SHA="${GITHUB_SHA::7}"
+          docker build -f docker/Dockerfile.quote -t "localhost:5000/quote:${SHA}" .
+          docker build -f docker/Dockerfile.ticker -t "localhost:5000/ticker:${SHA}" .
+      - name: Scan images with Trivy (fail on CRITICAL)
+        run: |
+          SHA="${GITHUB_SHA::7}"
+          for img in "localhost:5000/quote:${SHA}" "localhost:5000/ticker:${SHA}"; do
+            docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v /tmp/trivy-cache:/root/.cache \
+              aquasec/trivy:0.58.2 image --exit-code 1 --severity CRITICAL --no-progress "$img"
+          done
+
+  push:
+    needs: build-and-scan
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Ensure local registry and push SHA images
+        run: |
+          SHA="${GITHUB_SHA::7}"
+          if ! curl -fsS http://localhost:5000/v2/ >/dev/null 2>&1; then
+            docker start ci-registry >/dev/null 2>&1 || docker run -d --name ci-registry -p 5000:5000 registry:2
+          fi
+          for svc in quote ticker; do
+            if ! docker image inspect "localhost:5000/${svc}:${SHA}" >/dev/null 2>&1; then
+              docker build -f "docker/Dockerfile.${svc}" -t "localhost:5000/${svc}:${SHA}" .
+            fi
+            docker push "localhost:5000/${svc}:${SHA}"
+          done
+
+  deploy-staging:
+    needs: push
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    environment: staging
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Deploy to staging (auto on merge to main)
+        env:
+          ENV: staging
+          BROKER_API_KEY: ${{ secrets.BROKER_API_KEY }}
+        run: |
+          SHA="${GITHUB_SHA::7}"
+          VERSION="sha-${SHA}" IMAGE_TAG="${SHA}" ./scripts/deploy.sh
+
+  deploy-prod:
+    needs: deploy-staging
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    # Compliance wins over auto-deploy: requires GitHub environment approval + audit log.
+    environment: production
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: SEBI market-close freeze gate (15:00-15:30 IST weekdays)
+        run: |
+          MOCK="${MOCK_IST_TIME:-${{ vars.MOCK_IST_TIME }}}"
+          if [ -n "$MOCK" ]; then
+            if [[ "$MOCK" =~ ^[0-9]{2}:[0-9]{2}$ ]]; then
+              dow="$(TZ=Asia/Kolkata date +%u)"
+              hhmm="${MOCK/:/}"
+            else
+              norm="${MOCK/T/ }"
+              dow="$(TZ=Asia/Kolkata date -d "$norm" +%u 2>/dev/null || TZ=Asia/Kolkata date -j -f "%Y-%m-%d %H:%M" "$norm" +%u)"
+              hhmm="$(TZ=Asia/Kolkata date -d "$norm" +%H%M 2>/dev/null || TZ=Asia/Kolkata date -j -f "%Y-%m-%d %H:%M" "$norm" +%H%M)"
+            fi
+          else
+            dow="$(TZ=Asia/Kolkata date +%u)"
+            hhmm="$(TZ=Asia/Kolkata date +%H%M)"
+          fi
+          echo "IST check: dow=${dow} time=${hhmm} (mock=${MOCK:-none})"
+          if (( dow >= 1 && dow <= 5 && 10#$hhmm >= 1500 && 10#$hhmm <= 1530 )); then
+            echo "BLOCKED: SEBI market-close freeze window (weekdays 15:00-15:30 IST)" >&2
+            exit 1
+          fi
+      - name: Deploy to production
+        env:
+          ENV: prod
+          BROKER_API_KEY: ${{ secrets.BROKER_API_KEY }}
+        run: |
+          SHA="${GITHUB_SHA::7}"
+          VERSION="sha-${SHA}" IMAGE_TAG="${SHA}" ./scripts/deploy.sh

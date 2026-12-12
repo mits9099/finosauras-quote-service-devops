@@ -12,6 +12,7 @@ fi
 ENV="${ENV:-prod}"
 validate_env_name
 require_broker_key
+resolve_registry
 
 if [ -z "${PREV_COLOR:-}" ] || [ -z "${PREV_TAG:-}" ]; then
   echo "ERROR: no previous release recorded in $STATE_FILE" >&2

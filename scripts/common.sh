@@ -35,6 +35,21 @@ validate_env_name() {
   esac
 }
 
+resolve_registry() {
+  if [ -z "${REGISTRY_PORT:-}" ]; then
+    local hdrs
+    hdrs="$(curl -sI -m 1 http://localhost:5000/v2/ 2>/dev/null || true)"
+    # macOS Control Center (AirPlay Receiver) binds :5000; fall back to 5001 when 5000 is non-registry.
+    if [ -n "$hdrs" ] && ! printf '%s' "$hdrs" | grep -qi "Docker-Distribution-Api-Version"; then
+      REGISTRY_PORT=5001
+    else
+      REGISTRY_PORT=5000
+    fi
+  fi
+  export REGISTRY_PORT
+  export REGISTRY="${REGISTRY:-localhost:${REGISTRY_PORT}}"
+}
+
 dc() {
   docker compose -p quote \
     -f "$ROOT_DIR/infra/compose.base.yml" \
@@ -100,24 +115,25 @@ switch_upstream() {
 }
 
 stack_up() {
+  resolve_registry
   local tag="${IMAGE_TAG:-$(git -C "$ROOT_DIR" rev-parse --short HEAD 2>/dev/null || echo dev)}"
   local version="${VERSION:-v1}"
   local ready=0
 
-  echo "Building images for tag=${tag}..."
-  docker build -f "$ROOT_DIR/docker/Dockerfile.quote" -t "localhost:5000/quote:${tag}" "$ROOT_DIR"
-  docker build -f "$ROOT_DIR/docker/Dockerfile.ticker" -t "localhost:5000/ticker:${tag}" "$ROOT_DIR"
+  echo "Building images for tag=${tag} (registry=${REGISTRY})..."
+  docker build -f "$ROOT_DIR/docker/Dockerfile.quote" -t "${REGISTRY}/quote:${tag}" "$ROOT_DIR"
+  docker build -f "$ROOT_DIR/docker/Dockerfile.ticker" -t "${REGISTRY}/ticker:${tag}" "$ROOT_DIR"
 
   write_upstream blue
   export BLUE_TAG="$tag" BLUE_VERSION="$version" TICKER_TAG="$tag"
 
   dc up -d --wait redis registry
   for _ in 1 2 3 4 5 6 7 8 9 10; do
-    curl -fsS http://localhost:5000/v2/ >/dev/null 2>&1 && break
+    curl -fsS "http://${REGISTRY}/v2/" >/dev/null 2>&1 && break
     sleep 0.5
   done
-  docker push "localhost:5000/quote:${tag}" >/dev/null
-  docker push "localhost:5000/ticker:${tag}" >/dev/null
+  docker push "${REGISTRY}/quote:${tag}" >/dev/null
+  docker push "${REGISTRY}/ticker:${tag}" >/dev/null
 
   dc up -d --no-deps --force-recreate ticker quote-blue
   for _ in $(seq 1 20); do

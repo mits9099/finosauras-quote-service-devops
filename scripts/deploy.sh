@@ -10,6 +10,7 @@ IMAGE_TAG="${IMAGE_TAG:-$(git -C "$ROOT_DIR" rev-parse --short HEAD 2>/dev/null 
 load_env
 validate_env_name
 require_broker_key
+resolve_registry
 
 if [ "$IMAGE_TAG" = "latest" ]; then
   echo "ERROR: refusing to deploy :latest; pass a commit SHA tag" >&2
@@ -30,12 +31,12 @@ if [ -n "$PREV_CID" ]; then
   PREV_VERSION="$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$PREV_CID" | awk -F= '$1=="APP_VERSION"{print $2}')"
 fi
 
-if ! docker image inspect "localhost:5000/quote:${IMAGE_TAG}" >/dev/null 2>&1; then
-  if ! docker pull "localhost:5000/quote:${IMAGE_TAG}" >/dev/null 2>&1; then
-    echo "Building localhost:5000/quote:${IMAGE_TAG}"
-    docker build -f "$ROOT_DIR/docker/Dockerfile.quote" -t "localhost:5000/quote:${IMAGE_TAG}" "$ROOT_DIR"
-    if curl -fsS http://localhost:5000/v2/ >/dev/null 2>&1; then
-      docker push "localhost:5000/quote:${IMAGE_TAG}" >/dev/null
+if ! docker image inspect "${REGISTRY}/quote:${IMAGE_TAG}" >/dev/null 2>&1; then
+  if ! docker pull "${REGISTRY}/quote:${IMAGE_TAG}" >/dev/null 2>&1; then
+    echo "Building ${REGISTRY}/quote:${IMAGE_TAG}"
+    docker build -f "$ROOT_DIR/docker/Dockerfile.quote" -t "${REGISTRY}/quote:${IMAGE_TAG}" "$ROOT_DIR"
+    if curl -fsS "http://${REGISTRY}/v2/" >/dev/null 2>&1; then
+      docker push "${REGISTRY}/quote:${IMAGE_TAG}" >/dev/null
     fi
   fi
 fi
