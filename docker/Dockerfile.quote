@@ -1,0 +1,22 @@
+# syntax=docker/dockerfile:1
+FROM golang:1.24-alpine AS builder
+WORKDIR /src
+
+COPY app/go.mod app/go.sum ./
+RUN go mod download
+
+COPY app/ ./
+RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/quote ./cmd/quote
+
+# Alpine over distroless so HEALTHCHECK can probe /healthz via wget without an extra binary.
+FROM alpine:3.21
+RUN adduser -D -u 10001 appuser
+USER appuser
+
+COPY --from=builder /out/quote /usr/local/bin/quote
+
+EXPOSE 8080
+HEALTHCHECK --interval=5s --timeout=2s --start-period=5s --retries=3 \
+  CMD wget -qO- "http://127.0.0.1:${PORT:-8080}/healthz" >/dev/null || exit 1
+
+ENTRYPOINT ["/usr/local/bin/quote"]

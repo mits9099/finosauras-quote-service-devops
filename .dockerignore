@@ -1,0 +1,6 @@
+*
+!app/
+**/.env
+**/.env.*
+**/*.env
+app/bin/
