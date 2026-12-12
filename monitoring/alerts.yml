@@ -1,0 +1,32 @@
+groups:
+  - name: quote-service
+    rules:
+      # App-layer 500/503 are recorded in http_requests_total; proxy-layer 502 from Nginx requires
+      # either an Nginx metrics exporter or scrape-target failure monitoring (see QuoteUpstreamUnreachable).
+      - alert: QuoteHigh5xxErrorRate
+        expr: |
+          (
+            sum(rate(http_requests_total{job="quote",route="/quote",code=~"5.."}[2m]))
+            /
+            sum(rate(http_requests_total{job="quote",route="/quote"}[2m]))
+          ) > 0.5
+        for: 5m
+        labels:
+          severity: page
+          service: quote
+        annotations:
+          summary: "More than 50% of /quote requests returned 5xx for 5m"
+          description: "Quote service 5xx ratio is {{ $value | humanizePercentage }} over the last 5 minutes."
+
+      - alert: QuoteUpstreamUnreachable
+        expr: |
+          (1 - avg(up{job="quote"})) > 0.5
+          or
+          absent(up{job="quote"} == 1)
+        for: 5m
+        labels:
+          severity: page
+          service: quote
+        annotations:
+          summary: "More than 50% of quote upstreams are unreachable (Nginx 502 risk)"
+          description: "Nginx cannot reach healthy quote backends; users are likely receiving 502 Bad Gateway."
