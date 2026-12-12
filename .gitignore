@@ -4,3 +4,4 @@
 *.env
 bin/
 .DS_Store
+.deploy-state
